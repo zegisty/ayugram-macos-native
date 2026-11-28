@@ -1,0 +1,113 @@
+diff --git a/ui/style/style_core_font.cpp b/ui/style/style_core_font.cpp
+index 771e463..4d56866 100644
+--- a/ui/style/style_core_font.cpp
++++ b/ui/style/style_core_font.cpp
+@@ -58,7 +58,11 @@ const QString &SystemFontTag() {
+ }
+ 
+ void SetCustomFont(const QString &font) {
++#ifdef Q_OS_MAC
++	Custom = font.isEmpty() ? SystemFontTag() : font;
++#else // Q_OS_MAC
+ 	Custom = font;
++#endif // Q_OS_MAC
+ }
+ 
+ namespace internal {
+@@ -345,6 +349,9 @@ struct Metrics {
+ 	if (monospace) {
+ 		font.setFamily(MonospaceFont());
+ 	} else if (system) {
++#ifdef Q_OS_MAC
++		font = QFontDatabase::systemFont(QFontDatabase::GeneralFont);
++#endif // Q_OS_MAC
+ 	} else if (overriden) {
+ 		font.setFamily(family);
+ 	} else {
+@@ -352,7 +359,11 @@ struct Metrics {
+ 	}
+ 	font.setPixelSize(size);
+ 
++#ifdef Q_OS_MAC
++	const auto adjust = false;
++#else // Q_OS_MAC
+ 	const auto adjust = (overriden || system);
++#endif // Q_OS_MAC
+ 	const auto metrics = ComputeMetrics(font, adjust);
+ 
+ 	if (monospace || !(flags & FontFlag::SubOrSuper)) {
+@@ -365,6 +376,7 @@ struct Metrics {
+ 		font.setWeight((flags & FontFlag::Bold)
+ 			? QFont::DemiBold
+ 			: QFont::Normal);
++#ifndef Q_OS_MAC
+ 		if (font.bold()) {
+ 			const auto style = QFontInfo(font).styleName();
+ 			if (!style.isEmpty() && !style.startsWith(
+@@ -373,6 +385,7 @@ struct Metrics {
+ 				font.setBold(true);
+ 			}
+ 		}
++#endif // !Q_OS_MAC
+ 
+ 		font.setItalic(flags & FontFlag::Italic);
+ 		font.setUnderline(flags & FontFlag::Underline);
+diff --git a/ui/widgets/side_bar_button.cpp b/ui/widgets/side_bar_button.cpp
+index 31a4754..f498693 100644
+--- a/ui/widgets/side_bar_button.cpp
++++ b/ui/widgets/side_bar_button.cpp
+@@ -11,6 +11,7 @@
+ #include "styles/style_widgets.h"
+ 
+ #include <QtGui/QtEvents>
++#include <QtGui/QPainterPath>
+ #include <QAccessible>
+ 
+ namespace Ui {
+@@ -167,9 +168,24 @@ void SideBarButton::paintEvent(QPaintEvent *e) {
+ 	const auto clip = e->rect();
+ 
+ 	const auto &bg = _active ? _st.textBgActive : _st.textBg;
++#ifdef Q_OS_MAC
++	p.fillRect(clip, _st.textBg);
++	auto selection = QPainterPath();
++	selection.addRoundedRect(
++		QRectF(rect().marginsRemoved(_st.selectionPadding)),
++		_st.selectionRadius,
++		_st.selectionRadius);
++	p.save();
++	p.setRenderHint(QPainter::Antialiasing);
++	p.fillPath(selection, bg);
++	p.setClipPath(selection, Qt::IntersectClip);
++	RippleButton::paintRipple(p, 0, 0);
++	p.restore();
++#else // Q_OS_MAC
+ 	p.fillRect(clip, bg);
+ 
+ 	RippleButton::paintRipple(p, 0, 0);
++#endif // Q_OS_MAC
+ 
+ 	if (_lock.locked) {
+ 		p.setOpacity(kPremiumLockedOpacity);
+diff --git a/ui/widgets/widgets.style b/ui/widgets/widgets.style
+index da3f100..26b44d0 100644
+--- a/ui/widgets/widgets.style
++++ b/ui/widgets/widgets.style
+@@ -604,6 +604,8 @@ WindowTitle {
+ }
+ 
+ SideBarButton {
++	selectionPadding: margins;
++	selectionRadius: pixels;
+ 	icon: icon;
+ 	iconActive: icon;
+ 	iconPosition: point;
+@@ -1531,6 +1533,8 @@ defaultSettingsButton: SettingsButton {
+ }
+ 
+ defaultSideBarButton: SideBarButton {
++	selectionPadding: margins(6px, 4px, 6px, 4px);
++	selectionRadius: 10px;
+ 	textBg: sideBarBg;
+ 	textBgActive: sideBarBgActive;
+ 	textFg: sideBarTextFg;

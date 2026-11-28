@@ -1,0 +1,253 @@
+diff --git a/Telegram/Resources/qrc/telegram/telegram.qrc b/Telegram/Resources/qrc/telegram/telegram.qrc
+index f727092..bc22892 100644
+--- a/Telegram/Resources/qrc/telegram/telegram.qrc
++++ b/Telegram/Resources/qrc/telegram/telegram.qrc
+@@ -16,6 +16,7 @@
+     <file alias="day-blue.tdesktop-theme">../../day-blue.tdesktop-theme</file>
+     <file alias="night.tdesktop-theme">../../night.tdesktop-theme</file>
+     <file alias="night-green.tdesktop-theme">../../night-green.tdesktop-theme</file>
++    <file alias="macos-native.tdesktop-theme">../../macos-native.tdesktop-theme</file>
+     <file alias="day-custom-base.tdesktop-theme">../../day-custom-base.tdesktop-theme</file>
+     <file alias="night-custom-base.tdesktop-theme">../../night-custom-base.tdesktop-theme</file>
+     <file alias="icons/calls/hands.lottie">../../icons/calls/hands.lottie</file>
+diff --git a/Telegram/SourceFiles/dialogs/dialogs.style b/Telegram/SourceFiles/dialogs/dialogs.style
+index 5dcfae3..bd80dac 100644
+--- a/Telegram/SourceFiles/dialogs/dialogs.style
++++ b/Telegram/SourceFiles/dialogs/dialogs.style
+@@ -89,13 +89,15 @@ dialogsDateFont: font(13px);
+ dialogsDateSkip: 5px;
+ 
+ dialogsRowHeight: 62px;
++dialogsNativeSelectionPadding: margins(8px, 3px, 8px, 3px);
++dialogsNativeSelectionRadius: 8px;
+ dialogsFilterPadding: point(7px, 7px);
+ dialogsFilterSkip: 4px;
+ 
+ defaultDialogRow: DialogRow {
+ 	height: dialogsRowHeight;
+-	padding: margins(10px, 8px, 10px, 8px);
+-	photoSize: 46px;
++	padding: margins(16px, 11px, 16px, 11px);
++	photoSize: 40px;
+ 	nameLeft: 68px;
+ 	nameTop: 10px;
+ 	textLeft: 68px;
+@@ -103,8 +105,8 @@ defaultDialogRow: DialogRow {
+ }
+ communityRequestableListItem: PeerListItem(defaultPeerListItem) {
+ 	height: dialogsRowHeight;            // == st::defaultDialogRow.height (62px)
+-	photoSize: 46px;                     // == st::defaultDialogRow.photoSize
+-	photoPosition: point(10px, 8px);     // == st::defaultDialogRow.padding left/top (10,8)
++	photoSize: 40px;                     // == st::defaultDialogRow.photoSize
++	photoPosition: point(16px, 11px);    // == st::defaultDialogRow.padding left/top (16,11)
+ 	namePosition: point(68px, 10px);     // == st::defaultDialogRow.nameLeft / nameTop
+ 	statusPosition: point(68px, 34px);   // == st::defaultDialogRow.textLeft / textTop
+ }
+@@ -327,7 +329,7 @@ dialogsFilter: InputField(defaultInputField) {
+ 
+ 	border: 3px;
+ 	borderActive: 2px;
+-	borderRadius: 18px;
++	borderRadius: 9px;
+ 	borderDenominator: 2;
+ 
+ 	style: defaultTextStyle;
+diff --git a/Telegram/SourceFiles/dialogs/dialogs_inner_widget.cpp b/Telegram/SourceFiles/dialogs/dialogs_inner_widget.cpp
+index e8dd8b3..3037fb3 100644
+--- a/Telegram/SourceFiles/dialogs/dialogs_inner_widget.cpp
++++ b/Telegram/SourceFiles/dialogs/dialogs_inner_widget.cpp
+@@ -1905,16 +1905,11 @@ void InnerWidget::paintPeerSearchResult(
+ 		not_null<const PeerSearchResult*> result,
+ 		const Ui::PaintContext &context) {
+ 	QRect fullRect(0, 0, context.width, st::dialogsRowHeight);
+-	p.fillRect(
+-		fullRect,
+-		(context.active
+-			? st::dialogsBgActive
+-			: context.selected
+-			? st::dialogsBgOver
+-			: currentBg()));
+-	if (!context.active) {
+-		result->row.paintRipple(p, 0, 0, context.width);
+-	}
++	Ui::PaintRowBackground(p, fullRect, context, [&] {
++		if (!context.active) {
++			result->row.paintRipple(p, 0, 0, context.width);
++		}
++	});
+ 
+ 	auto peer = result->peer;
+ 	auto userpicPeer = (peer->migrateTo() ? peer->migrateTo() : peer);
+diff --git a/Telegram/SourceFiles/dialogs/ui/dialogs_layout.cpp b/Telegram/SourceFiles/dialogs/ui/dialogs_layout.cpp
+index 855c500..bd05d53 100644
+--- a/Telegram/SourceFiles/dialogs/ui/dialogs_layout.cpp
++++ b/Telegram/SourceFiles/dialogs/ui/dialogs_layout.cpp
+@@ -51,6 +51,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "styles/style_widgets.h"
+ #include "styles/style_window.h"
+ 
++#include <QtGui/QPainterPath>
++
+ // AyuGram includes
+ #include "ayu/features/filters/filters_controller.h"
+ #include "styles/style_ayu_icons.h"
+@@ -474,11 +476,6 @@ void PaintRow(
+ 		&& itemIsEmpty
+ 		&& itemIsFiltered;
+ 
+-	auto bg = context.active
+-		? st::dialogsBgActive
+-		: context.selected
+-		? st::dialogsBgOver
+-		: context.currentBg;
+ 	auto swipeTranslation = 0.;
+ 	auto swipeMirrored = false;
+ 	if (history
+@@ -493,13 +490,14 @@ void PaintRow(
+ 	if (swipeTranslation) {
+ 		p.translate(swipeMirrored ? swipeTranslation : -swipeTranslation, 0);
+ 	}
+-	p.fillRect(geometry, bg);
+-	if (!(flags & Flag::TopicJumpRipple)) {
+-		auto ripple = context.active
+-			? st::dialogsRippleBgActive
+-			: st::dialogsRippleBg;
+-		row->paintRipple(p, 0, 0, context.width, &ripple->c);
+-	}
++	PaintRowBackground(p, geometry, context, [&] {
++		if (!(flags & Flag::TopicJumpRipple)) {
++			auto ripple = context.active
++				? st::dialogsRippleBgActive
++				: st::dialogsRippleBg;
++			row->paintRipple(p, 0, 0, context.width, &ripple->c);
++		}
++	});
+ 
+ 	if (flags & Flag::SavedMessages) {
+ 		EmptyUserpic::PaintSavedMessages(
+@@ -1102,6 +1100,36 @@ void PaintRow(
+ 
+ } // namespace
+ 
++void PaintRowBackground(
++		Painter &p,
++		QRect geometry,
++		const PaintContext &context,
++		Fn<void()> paintRipple) {
++	const auto bg = context.active
++		? st::dialogsBgActive
++		: context.selected
++		? st::dialogsBgOver
++		: context.currentBg;
++#ifdef Q_OS_MAC
++	p.fillRect(geometry, context.currentBg);
++	const auto radius = st::dialogsNativeSelectionRadius;
++	auto path = QPainterPath();
++	path.addRoundedRect(
++		QRectF(geometry.marginsRemoved(st::dialogsNativeSelectionPadding)),
++		radius,
++		radius);
++	p.save();
++	p.setRenderHint(QPainter::Antialiasing);
++	p.fillPath(path, bg);
++	p.setClipPath(path, Qt::IntersectClip);
++	paintRipple();
++	p.restore();
++#else // Q_OS_MAC
++	p.fillRect(geometry, bg);
++	paintRipple();
++#endif // Q_OS_MAC
++}
++
+ const style::icon *ChatTypeIcon(not_null<PeerData*> peer) {
+ 	return ChatTypeIcon(peer, {
+ 		.st = &st::defaultDialogRow,
+diff --git a/Telegram/SourceFiles/dialogs/ui/dialogs_layout.h b/Telegram/SourceFiles/dialogs/ui/dialogs_layout.h
+index 6c500a4..04493c0 100644
+--- a/Telegram/SourceFiles/dialogs/ui/dialogs_layout.h
++++ b/Telegram/SourceFiles/dialogs/ui/dialogs_layout.h
+@@ -81,6 +81,12 @@ struct PaintContext {
+ 
+ extern const char kOptionDialogsMuteIcon[];
+ 
++void PaintRowBackground(
++	Painter &p,
++	QRect geometry,
++	const PaintContext &context,
++	Fn<void()> paintRipple);
++
+ [[nodiscard]] const style::icon *ChatTypeIcon(
+ 	not_null<PeerData*> peer,
+ 	const PaintContext &context);
+diff --git a/Telegram/SourceFiles/platform/mac/main_window_mac.mm b/Telegram/SourceFiles/platform/mac/main_window_mac.mm
+index a6f723a..2aa4d88 100644
+--- a/Telegram/SourceFiles/platform/mac/main_window_mac.mm
++++ b/Telegram/SourceFiles/platform/mac/main_window_mac.mm
+@@ -182,6 +182,8 @@ QString strNotificationAboutScreenUnlocked() {
+ void MainWindow::Private::setNativeWindow(NSWindow *window, NSView *view) {
+ 	_nativeWindow = window;
+ 	_nativeView = view;
++	[window setTitleVisibility:NSWindowTitleHidden];
++	[window setTitlebarAppearsTransparent:YES];
+ 	auto inner = [_nativeWindow contentLayoutRect];
+ 	auto full = [_nativeView frame];
+ 	_public->_customTitleHeight = std::max(
+diff --git a/Telegram/SourceFiles/window/themes/window_themes_embedded.cpp b/Telegram/SourceFiles/window/themes/window_themes_embedded.cpp
+index 5d7145c..f6df298 100644
+--- a/Telegram/SourceFiles/window/themes/window_themes_embedded.cpp
++++ b/Telegram/SourceFiles/window/themes/window_themes_embedded.cpp
+@@ -276,6 +276,16 @@ std::vector<EmbeddedScheme> EmbeddedThemes() {
+ 		},
+ 		EmbeddedScheme{
+ 			EmbeddedType::NightGreen,
++#ifdef Q_OS_MAC
++			qColor("1e1e20"),
++			qColor("293d55"),
++			qColor("303034"),
++			qColor("a5a5ad"),
++			qColor("70b7ff"),
++			name(tr::lng_settings_theme_night),
++			":/gui/macos-native.tdesktop-theme",
++			qColor("0a64d8")
++#else // Q_OS_MAC
+ 			qColor("485761"),
+ 			qColor("6b808d"),
+ 			qColor("6b808d"),
+@@ -284,6 +294,7 @@ std::vector<EmbeddedScheme> EmbeddedThemes() {
+ 			name(tr::lng_settings_theme_night),
+ 			":/gui/night-green.tdesktop-theme",
+ 			qColor("3fc1b0")
++#endif // Q_OS_MAC
+ 		},
+ 	};
+ }
+diff --git a/Telegram/SourceFiles/window/window.style b/Telegram/SourceFiles/window/window.style
+index a91951f..6cb4694 100644
+--- a/Telegram/SourceFiles/window/window.style
++++ b/Telegram/SourceFiles/window/window.style
+@@ -226,12 +226,12 @@ createThemeLink: InputField(defaultInputField) {
+ 	heightMin: 34px;
+ }
+ 
+-windowFiltersWidth: 72px;
++windowFiltersWidth: 64px;
+ windowFiltersButton: SideBarButton(defaultSideBarButton) {
+-	textTop: 40px;
++	textTop: 36px;
+ 	textSkip: 6px;
+-	minHeight: 62px;
+-	minTextWidth: 48px;
++	minHeight: 58px;
++	minTextWidth: 44px;
+ 	style: TextStyle(defaultTextStyle) {
+ 		font: font(11px semibold);
+ 	}
+@@ -242,7 +242,7 @@ windowFiltersButton: SideBarButton(defaultSideBarButton) {
+ 	badgeHeight: 17px;
+ 	badgeStroke: 2px;
+ 	badgePosition: point(3px, 7px);
+-	iconPosition: point(-1px, 6px);
++	iconPosition: point(-1px, 4px);
+ }
+ windowFiltersButtonTextOnly: SideBarButton(windowFiltersButton) {
+ 	textTop: 15px;
