@@ -1,0 +1,136 @@
+name: Build AyuGram Native for Apple Silicon
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ayugram-native-macos
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 360
+    env:
+      BUILD_ROOT: ${{ github.workspace }}/TBuild
+      SOURCE_COMMIT: d4b7546e77f93ac4c9bb53a3fcf7e9ffbbecf1b5
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+    steps:
+      - name: Download the reviewed patches
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Confirm this is a hosted Mac and check available space
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          df -h "$GITHUB_WORKSPACE"
+          free_kib=$(df -Pk "$GITHUB_WORKSPACE" | tail -1 | awk '{print $4}')
+          if (( free_kib < 60 * 1024 * 1024 )); then
+            echo '::error::Hosted Mac has less than 60 GiB available. Stop here; do not fall back to local building.'
+            exit 1
+          fi
+
+      - name: Install build tools on the hosted Mac
+        shell: bash
+        run: |
+          set -euo pipefail
+          for package in git automake libtool cmake wget pkg-config gnu-tar ninja nasm meson; do
+            if ! brew list --formula "$package" >/dev/null 2>&1; then
+              brew install --formula "$package"
+            fi
+          done
+
+      - name: Fetch the exact official source and apply the reviewed changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$BUILD_ROOT"
+          git clone --depth 1 --branch v7.2.9 https://github.com/AyuGram/AyuGramDesktop.git "$BUILD_ROOT/tdesktop"
+          test "$(git -C "$BUILD_ROOT/tdesktop" rev-parse HEAD)" = "$SOURCE_COMMIT"
+          git -C "$BUILD_ROOT/tdesktop" submodule update --init --depth 1
+          git -C "$BUILD_ROOT/tdesktop" apply --check "$GITHUB_WORKSPACE/patches/ayugram.patch"
+          git -C "$BUILD_ROOT/tdesktop/Telegram/lib_ui" apply --check "$GITHUB_WORKSPACE/patches/lib-ui.patch"
+          git -C "$BUILD_ROOT/tdesktop" apply "$GITHUB_WORKSPACE/patches/ayugram.patch"
+          git -C "$BUILD_ROOT/tdesktop/Telegram/lib_ui" apply "$GITHUB_WORKSPACE/patches/lib-ui.patch"
+          cp -R "$GITHUB_WORKSPACE/additions/." "$BUILD_ROOT/tdesktop/"
+          python3 "$BUILD_ROOT/tdesktop/tools/generate_macos_native_theme.py"
+
+      - name: Build dependencies on the hosted Mac only
+        working-directory: ${{ env.BUILD_ROOT }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./tdesktop/Telegram/build/prepare/mac.sh silent skip-release
+
+      - name: Build the Apple Silicon test application
+        working-directory: ${{ env.BUILD_ROOT }}/tdesktop/Telegram
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./configure.sh \
+            -D CMAKE_CONFIGURATION_TYPES=Debug \
+            -D CMAKE_OSX_ARCHITECTURES=arm64 \
+            -D DESKTOP_APP_MAC_ARCH=arm64 \
+            -D CMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
+            -D DESKTOP_APP_ENABLE_LTO=OFF \
+            -D TDESKTOP_API_ID=2040 \
+            -D TDESKTOP_API_HASH=b18441a1ff607e10a989891a5462e627
+          cmake --build ../out --config Debug --target Telegram --parallel 2
+
+      - name: Package only the finished application
+        shell: bash
+        run: |
+          set -euo pipefail
+          product_root="$BUILD_ROOT/tdesktop/out/Debug"
+          app_path=
+          for name in AyuGram Telegram; do
+            if [ -d "$product_root/$name.app" ]; then
+              app_path="$product_root/$name.app"
+              break
+            fi
+          done
+          test -n "$app_path"
+          mkdir -p "$GITHUB_WORKSPACE/package" "$GITHUB_WORKSPACE/deliverable"
+          packaged_app="$GITHUB_WORKSPACE/package/AyuGram Native.app"
+          ditto "$app_path" "$packaged_app"
+          while IFS= read -r -d '' binary; do
+            if file "$binary" | grep -q 'Mach-O'; then
+              strip -S "$binary"
+            fi
+          done < <(find "$packaged_app" -type f -perm +111 -print0)
+          codesign --force --deep --sign - "$packaged_app"
+          codesign --verify --deep --strict "$packaged_app"
+          size_kib=$(du -sk "$packaged_app" | awk '{print $1}')
+          if (( size_kib > 1024 * 1024 )); then
+            echo '::error::App is larger than 1 GiB. Stop rather than download an oversized product.'
+            exit 1
+          fi
+          archive="$GITHUB_WORKSPACE/deliverable/AyuGram-Native-arm64.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$packaged_app" "$archive"
+          archive_bytes=$(stat -f%z "$archive")
+          if (( archive_bytes > 400 * 1024 * 1024 )); then
+            echo '::error::Archive exceeds the 400 MiB upload budget. Stop before uploading.'
+            exit 1
+          fi
+          shasum -a 256 "$archive" > "$GITHUB_WORKSPACE/deliverable/SHA256SUMS.txt"
+          printf 'Official source: %s\nApp bundle size: %s KiB\nConfiguration: Debug, arm64\nSigning: local ad-hoc, no Apple notarization\n' \
+            "$SOURCE_COMMIT" "$size_kib" > "$GITHUB_WORKSPACE/deliverable/BUILD-INFO.txt"
+
+      - name: Upload only the finished app
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: AyuGram-Native-arm64
+          path: deliverable/
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
